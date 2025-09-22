@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Falco Alert Monitor</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background-color: #f5f5f5;
+            color: #333;
+        }
+        
+        .header {
+            background: #2c3e50;
+            color: white;
+            padding: 1rem;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        
+        .header h1 {
+            display: inline-block;
+        }
+        
+        .status {
+            float: right;
+            background: #27ae60;
+            padding: 0.5rem 1rem;
+            border-radius: 4px;
+            font-size: 0.9rem;
+        }
+        
+        .controls {
+            background: white;
+            padding: 1rem;
+            margin: 1rem;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        
+        .controls input, .controls select, .controls button {
+            margin: 0.5rem;
+            padding: 0.5rem;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        
+        .controls button {
+            background: #3498db;
+            color: white;
+            border: none;
+            cursor: pointer;
+        }
+        
+        .controls button:hover {
+            background: #2980b9;
+        }
+        
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 1rem;
+            margin: 1rem;
+        }
+        
+        .stat-card {
+            background: white;
+            padding: 1rem;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        
+        .stat-card h3 {
+            color: #2c3e50;
+            margin-bottom: 0.5rem;
+        }
+        
+        .table-container {
+            background: white;
+            margin: 1rem;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            overflow-x: auto;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        
+        th, td {
+            padding: 0.75rem;
+            text-align: left;
+            border-bottom: 1px solid #eee;
+        }
+        
+        th {
+            background-color: #f8f9fa;
+            font-weight: 600;
+            position: sticky;
+            top: 0;
+        }
+        
+        .priority-Emergency { color: #e74c3c; font-weight: bold; }
+        .priority-Alert { color: #e67e22; font-weight: bold; }
+        .priority-Critical { color: #e74c3c; }
+        .priority-Error { color: #e67e22; }
+        .priority-Warning { color: #f39c12; }
+        .priority-Notice { color: #3498db; }
+        .priority-Informational { color: #95a5a6; }
+        .priority-Debug { color: #95a5a6; }
+        
+        .timestamp {
+            font-family: monospace;
+            font-size: 0.9rem;
+            color: #666;
+        }
+        
+        .rule-name {
+            font-weight: 500;
+            color: #2c3e50;
+        }
+        
+        .message {
+            font-family: monospace;
+            font-size: 0.85rem;
+            max-width: 400px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        
+        .loading {
+            text-align: center;
+            padding: 2rem;
+            color: #666;
+        }
+        
+        .no-data {
+            text-align: center;
+            padding: 2rem;
+            color: #666;
+        }
+        
+        @media (max-width: 768px) {
+            .controls {
+                flex-direction: column;
+            }
+            
+            .controls input, .controls select, .controls button {
+                width: 100%;
+                margin: 0.25rem 0;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🛡️ Falco Alert Monitor</h1>
+        <div class="status" id="status">● Live</div>
+    </div>
+    
+    <div class="controls">
+        <select id="severityFilter">
+            <option value="">All Severities</option>
+            <option value="Emergency">Emergency</option>
+            <option value="Alert">Alert</option>
+            <option value="Critical">Critical</option>
+            <option value="Error">Error</option>
+            <option value="Warning">Warning</option>
+            <option value="Notice">Notice</option>
+            <option value="Informational">Informational</option>
+            <option value="Debug">Debug</option>
+        </select>
+        
+        <input type="text" id="ruleFilter" placeholder="Filter by rule name...">
+        
+        <select id="limitSelect">
+            <option value="50">50 entries</option>
+            <option value="100" selected>100 entries</option>
+            <option value="250">250 entries</option>
+            <option value="500">500 entries</option>
+        </select>
+        
+        <button onclick="refreshData()">🔄 Refresh</button>
+        <button onclick="toggleAutoRefresh()" id="autoRefreshBtn">⏸️ Pause Auto-refresh</button>
+    </div>
+    
+    <div class="stats" id="stats">
+        <!-- Stats will be loaded here -->
+    </div>
+    
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>Timestamp</th>
+                    <th>Severity</th>
+                    <th>Rule</th>
+                    <th>Message</th>
+                    <th>Hostname</th>
+                </tr>
+            </thead>
+            <tbody id="logsTable">
+                <tr>
+                    <td colspan="5" class="loading">Loading logs...</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        let autoRefresh = true;
+        let refreshInterval;
+        
+        function formatTimestamp(timestamp) {
+            try {
+                const date = new Date(timestamp);
+                return date.toLocaleString();
+            } catch {
+                return timestamp;
+            }
+        }
+        
+        function formatPriority(priority) {
+            return `<span class="priority-${priority}">${priority}</span>`;
+        }
+        
+        function loadStats() {
+            fetch('/api/stats')
+                .then(response => response.json())
+                .then(data => {
+                    const statsContainer = document.getElementById('stats');
+                    statsContainer.innerHTML = `
+                        <div class="stat-card">
+                            <h3>Total Alerts</h3>
+                            <div style="font-size: 2rem; font-weight: bold; color: #3498db;">${data.total_alerts}</div>
+                        </div>
+                        <div class="stat-card">
+                            <h3>Severity Distribution</h3>
+                            ${Object.entries(data.severity_counts).map(([severity, count]) => 
+                                `<div class="priority-${severity}">${severity}: ${count}</div>`
+                            ).join('')}
+                        </div>
+                        <div class="stat-card">
+                            <h3>Top Rules</h3>
+                            ${Object.entries(data.rule_counts).slice(0, 5).map(([rule, count]) => 
+                                `<div style="margin: 0.25rem 0;">${rule}: <strong>${count}</strong></div>`
+                            ).join('')}
+                        </div>
+                    `;
+                })
+                .catch(error => {
+                    console.error('Error loading stats:', error);
+                });
+        }
+        
+        function loadLogs() {
+            const severity = document.getElementById('severityFilter').value;
+            const rule = document.getElementById('ruleFilter').value;
+            const limit = document.getElementById('limitSelect').value;
+            
+            let url = `/api/logs?limit=${limit}`;
+            if (severity) url += `&severity=${severity}`;
+            if (rule) url += `&rule=${encodeURIComponent(rule)}`;
+            
+            fetch(url)
+                .then(response => response.json())
+                .then(logs => {
+                    const tbody = document.getElementById('logsTable');
+                    
+                    if (logs.length === 0) {
+                        tbody.innerHTML = '<tr><td colspan="5" class="no-data">No alerts found</td></tr>';
+                        return;
+                    }
+                    
+                    tbody.innerHTML = logs.map(log => `
+                        <tr>
+                            <td class="timestamp">${formatTimestamp(log.timestamp)}</td>
+                            <td>${formatPriority(log.priority || 'Unknown')}</td>
+                            <td class="rule-name">${log.rule || 'Unknown'}</td>
+                            <td class="message" title="${(log.message || '').replace(/"/g, '&quot;')}">${log.message || 'No message'}</td>
+                            <td>${log.hostname || 'Unknown'}</td>
+                        </tr>
+                    `).join('');
+                    
+                    // Update status
+                    document.getElementById('status').textContent = `● Live (${logs.length} alerts)`;
+                })
+                .catch(error => {
+                    console.error('Error loading logs:', error);
+                    document.getElementById('logsTable').innerHTML = 
+                        '<tr><td colspan="5" class="no-data">Error loading logs</td></tr>';
+                    document.getElementById('status').textContent = '● Error';
+                });
+        }
+        
+        function refreshData() {
+            loadStats();
+            loadLogs();
+        }
+        
+        function toggleAutoRefresh() {
+            const btn = document.getElementById('autoRefreshBtn');
+            
+            if (autoRefresh) {
+                autoRefresh = false;
+                clearInterval(refreshInterval);
+                btn.textContent = '▶️ Resume Auto-refresh';
+                document.getElementById('status').textContent = '⏸️ Paused';
+            } else {
+                autoRefresh = true;
+                refreshInterval = setInterval(refreshData, 5000);
+                btn.textContent = '⏸️ Pause Auto-refresh';
+                refreshData();
+            }
+        }
+        
+        // Event listeners
+        document.getElementById('severityFilter').addEventListener('change', loadLogs);
+        document.getElementById('ruleFilter').addEventListener('input', 
+            debounce(() => loadLogs(), 500));
+        document.getElementById('limitSelect').addEventListener('change', loadLogs);
+        
+        // Debounce function for search input
+        function debounce(func, wait) {
+            let timeout;
+            return function executedFunction(...args) {
+                const later = () => {
+                    clearTimeout(timeout);
+                    func(...args);
+                };
+                clearTimeout(timeout);
+                timeout = setTimeout(later, wait);
+            };
+        }
+        
+        // Initialize
+        refreshData();
+        refreshInterval = setInterval(refreshData, 5000);
+    </script>
+</body>
+</html>
